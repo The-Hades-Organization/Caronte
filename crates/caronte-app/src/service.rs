@@ -207,15 +207,21 @@ fn arquivo_do_plano(pasta: &Path, nome: &str) -> Result<PathBuf, String> {
 }
 
 /// Prévia do pack (`caronte pack --dry-run` como dados). Recusa, como o pack, se algum agente não está estacionado
-/// (PC:128-142); nunca lê nem mostra o valor de um segredo.
-pub fn previa(work: &WorkEnv, pasta: &Path, nome: &str) -> Result<PackPreview, String> {
+/// (PC:128-142); nunca lê nem mostra o valor de um segredo. `com_journal` espelha o `--with-journal` do comando: a
+/// prévia lista também os `journal/<agente>.jsonl` que o pack levaria.
+pub fn previa(
+    work: &WorkEnv,
+    pasta: &Path,
+    nome: &str,
+    com_journal: bool,
+) -> Result<PackPreview, String> {
     let arquivo = arquivo_do_plano(pasta, nome)?;
     preview_pack(
         &SystemGit,
         &GatherOptions {
             work,
             plan_file: &arquivo,
-            with_journal: false,
+            with_journal: com_journal,
         },
         &[],
     )
@@ -380,11 +386,11 @@ mod tests {
         let pasta = base.path().join("plans");
         escrever(&pasta.join("demo.md"), "# demo");
         assert_eq!(
-            previa(&work, &pasta, "../demo").unwrap_err(),
+            previa(&work, &pasta, "../demo", false).unwrap_err(),
             "nome de plano inválido"
         );
         assert_eq!(
-            previa(&work, &pasta, "outro").unwrap_err(),
+            previa(&work, &pasta, "outro", false).unwrap_err(),
             "plano desconhecido"
         );
     }
@@ -395,9 +401,32 @@ mod tests {
         let work = raiz(base.path());
         let pasta = base.path().join("plans");
         escrever(&pasta.join("demo.md"), "# demo");
-        let p = previa(&work, &pasta, "demo").unwrap();
+        let p = previa(&work, &pasta, "demo", false).unwrap();
         assert_eq!(p.parts[0].0, "plan/demo.md");
         assert!(p.blocked.is_empty());
+    }
+
+    #[test]
+    fn previa_com_journal_lista_o_journal_do_agente() {
+        let base = tempfile::tempdir().unwrap();
+        let work = raiz(base.path());
+        let pasta = base.path().join("plans");
+        escrever(&pasta.join("demo.md"), "# demo fake-a");
+        escrever(
+            &work.orch.join("agents/fake-a.json"),
+            // em revisão: o pack não captura worktree, só os arquivos do plano, relatórios e journal
+            &json!({"name": "fake-a", "state": "parked", "mode": "review"}).to_string(),
+        );
+        escrever(&work.work.join("journal/fake-a.jsonl"), "{}\n");
+        let tem_journal = |com: bool| {
+            previa(&work, &pasta, "demo", com)
+                .unwrap()
+                .parts
+                .iter()
+                .any(|(c, _)| c == "journal/fake-a.jsonl")
+        };
+        assert!(!tem_journal(false));
+        assert!(tem_journal(true));
     }
 
     #[test]
@@ -410,7 +439,7 @@ mod tests {
             &work.orch.join("agents/fake-b.json"),
             &json!({"name": "fake-b", "state": "working", "worktree": "/nao/existe"}).to_string(),
         );
-        let erro = previa(&work, &pasta, "demo").unwrap_err();
+        let erro = previa(&work, &pasta, "demo", false).unwrap_err();
         assert!(erro.contains("fake-b ainda não está estacionado"), "{erro}");
     }
 

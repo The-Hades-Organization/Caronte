@@ -15,7 +15,7 @@ use hades_core::work::WorkEnv;
 use hades_ui::components::{
     Align, Button, ButtonKind, Card, DataTable, EmptyState, Page, PageHeader, Rail, RailBrand,
     RailGroup, RailItem, RailStat, SettingOrigin, SettingRow, SettingsBar, SettingsGroup, Skeleton,
-    Spinner, StatusBadge, StatusBar, TermBlock,
+    Spinner, StatusBadge, StatusBar, Switch, TermBlock,
 };
 use hades_ui::icons::IconName;
 use hades_ui::palette;
@@ -40,8 +40,10 @@ struct CfgEstado {
 }
 
 mod embed;
+mod travessia;
 
 pub use embed::telas;
+use travessia::Travessia;
 
 pub struct CaronteView {
     env: Env,
@@ -56,6 +58,8 @@ pub struct CaronteView {
     plano: Option<String>,
     agente: Option<String>,
     previa: EstadoPrevia,
+    /// `--with-journal` no comando do pack e na prévia.
+    com_journal: bool,
     cache: CachePrevia,
     aviso: Option<String>,
     foco: FocusHandle,
@@ -87,6 +91,7 @@ impl CaronteView {
             plano: None,
             agente: None,
             previa: EstadoPrevia::SemPlano,
+            com_journal: false,
             cache: CachePrevia::default(),
             aviso: None,
             foco,
@@ -106,6 +111,7 @@ impl CaronteView {
             cwd,
         };
         view.recarregar_planos(cx);
+        view.carregar_pacotes(cx);
         view
     }
 
@@ -211,7 +217,8 @@ impl CaronteView {
             self.previa = EstadoPrevia::NaoPronta(faltam);
             return;
         }
-        if let Some(p) = self.cache.obter(&nome, service::agora_ms()) {
+        let com_journal = self.com_journal;
+        if let Some(p) = self.cache.obter(&nome, com_journal, service::agora_ms()) {
             self.previa = EstadoPrevia::Pronta(Box::new(p.clone()));
             return;
         }
@@ -225,7 +232,7 @@ impl CaronteView {
             let alvo = nome.clone();
             let r = cx
                 .background_executor()
-                .spawn(async move { service::previa(&work, &pasta, &alvo) })
+                .spawn(async move { service::previa(&work, &pasta, &alvo, com_journal) })
                 .await;
             let _ = this.update(cx, |v, cx| {
                 if !v.t_previa.concluir(g) {
@@ -233,7 +240,8 @@ impl CaronteView {
                 }
                 v.previa = match r {
                     Ok(p) => {
-                        v.cache.guardar(&nome, service::agora_ms(), p.clone());
+                        v.cache
+                            .guardar(&nome, com_journal, service::agora_ms(), p.clone());
                         EstadoPrevia::Pronta(Box::new(p))
                     }
                     Err(e) => EstadoPrevia::Falhou(e),
@@ -282,10 +290,10 @@ impl CaronteView {
         self.tique = self.tique.wrapping_add(1);
         if self.tique.is_multiple_of(TIQUES_PLANOS) {
             self.recarregar_planos(cx);
-            match self.tela {
-                Tela::Pacotes => self.carregar_pacotes(cx),
-                Tela::Retomar => self.carregar_retomada(cx),
-                _ => {}
+            // a travessia de todas as telas depende dos pacotes do plano
+            self.carregar_pacotes(cx);
+            if self.tela == Tela::Retomar {
+                self.carregar_retomada(cx);
             }
         }
     }
@@ -373,6 +381,54 @@ impl CaronteView {
             });
         })
         .detach();
+    }
+
+    /// Achados da guarda na prévia do plano aberto, se ela já foi calculada com o `--with-journal` atual.
+    fn barrados(&self, plano: &str) -> Option<usize> {
+        match &self.previa {
+            EstadoPrevia::Pronta(p) if self.plano.as_deref() == Some(plano) => {
+                Some(p.blocked.len())
+            }
+            _ => self
+                .cache
+                .obter(plano, self.com_journal, service::agora_ms())
+                .map(|p| p.blocked.len()),
+        }
+    }
+
+    /// Cartão da travessia do plano aberto; o clique numa margem abre a tela dela.
+    fn cartao_travessia(&self, cx: &mut Context<Self>) -> Option<Card> {
+        let resumo = self.plano_atual()?;
+        let etapas = vm::travessia(
+            resumo,
+            &self.pacotes,
+            self.barrados(&resumo.nome),
+            service::agora_ms(),
+        );
+        let entidade = cx.entity();
+        Some(
+            Card::new()
+                .title("Travessia")
+                .meta(resumo.nome.clone())
+                .child(Travessia::new(etapas).ao_ir(move |margem, _, cx| {
+                    entidade.update(cx, |v, cx| {
+                        v.mudar_tela(margem.tela(), cx);
+                        cx.notify();
+                    });
+                })),
+        )
+    }
+
+    /// Liga ou desliga o `--with-journal`: o comando muda na hora e a prévia é refeita com o journal (ou sem).
+    fn alternar_journal(&mut self, com_journal: bool, cx: &mut Context<Self>) {
+        if self.com_journal == com_journal {
+            return;
+        }
+        self.com_journal = com_journal;
+        if self.tela == Tela::Previa {
+            self.carregar_previa(cx);
+        }
+        cx.notify();
     }
 
     fn rodape(&self) -> (String, String) {
@@ -671,7 +727,10 @@ impl CaronteView {
                 .child(tabela.fill("planos-tabela"))
                 .into_any_element();
         };
-        let pagina = pagina.child(tabela);
+        let mut pagina = pagina.child(tabela);
+        if let Some(t) = self.cartao_travessia(cx) {
+            pagina = pagina.child(t);
+        }
         if resumo.agentes.is_empty() {
             return pagina
                 .child(
@@ -751,6 +810,10 @@ impl CaronteView {
                         .hint("Escolha um plano na tela Planos para ver o que entra no pacote."),
                 )
                 .into_any_element();
+        };
+        let pagina = match self.cartao_travessia(cx) {
+            Some(t) => pagina.child(t),
+            None => pagina,
         };
         match &self.previa {
             EstadoPrevia::SemPlano => pagina
@@ -867,23 +930,32 @@ impl CaronteView {
                             .child(tabela),
                     );
                 }
-                let comando = vm::comando_pack(&nome, &[]);
+                let comando = vm::comando_pack(&nome, self.com_journal, &[]);
                 let mut copia = comando.clone();
                 let mut term = TermBlock::new()
                     .dim("# a senha vai no terminal, sem eco; o app não guarda nem repassa senha")
                     .line(comando);
                 if !allow.is_empty() {
-                    let com_allow = vm::comando_pack(&nome, &allow);
+                    let com_allow = vm::comando_pack(&nome, self.com_journal, &allow);
                     term = term
                         .dim("# só se o dono confirmar que o achado é esperado:")
                         .line(com_allow);
                 }
                 copia.push('\n');
+                let journal = {
+                    let e = entidade.clone();
+                    Switch::new("com-journal", self.com_journal)
+                        .label("Levar o journal dos agentes (--with-journal)")
+                        .on_change(move |ligado, _, cx| {
+                            e.update(cx, |v, cx| v.alternar_journal(ligado, cx));
+                        })
+                };
                 pagina
                     .child(
                         Card::new()
                             .title("Comando")
                             .description("Rode no terminal: a senha nunca passa pelo app.")
+                            .child(journal)
                             .child(term.copy("copiar-pack", copia.trim_end().to_owned())),
                     )
                     .into_any_element()
@@ -908,20 +980,27 @@ impl CaronteView {
                 )))
                 .into_any_element();
         }
+        // os pacotes do plano aberto primeiro (caronte.tsx:229-233)
+        let ordem: Vec<PacoteResumo> =
+            vm::pacotes_do_plano_primeiro(&self.pacotes, self.plano.as_deref())
+                .into_iter()
+                .cloned()
+                .collect();
         let mut tabela = DataTable::new(colunas(&COLUNAS_PACOTES));
-        for l in vm::linhas_pacotes(&self.pacotes, service::agora_ms()) {
+        for l in vm::linhas_pacotes(&ordem, service::agora_ms()) {
             tabela = tabela.row(l.into_iter().map(SharedString::from));
         }
         if let Some(i) = self
             .pacote
             .as_ref()
-            .and_then(|c| self.pacotes.iter().position(|p| &p.caminho == c))
+            .and_then(|c| ordem.iter().position(|p| &p.caminho == c))
         {
             tabela = tabela.selected(i);
         }
+        let caminhos: Vec<String> = ordem.iter().map(|p| p.caminho.clone()).collect();
         tabela = tabela.on_select(move |i, _, cx| {
             entidade.update(cx, |v, cx| {
-                v.pacote = v.pacotes.get(i).map(|p| p.caminho.clone());
+                v.pacote = caminhos.get(i).cloned();
                 cx.notify();
             });
         });
@@ -957,7 +1036,7 @@ impl CaronteView {
             .into_any_element()
     }
 
-    fn tela_retomar(&self) -> gpui::AnyElement {
+    fn tela_retomar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let titulo = self
             .plano
             .clone()
@@ -966,6 +1045,10 @@ impl CaronteView {
             PageHeader::new(titulo)
                 .subtitle("Prompt do orquestrador e passos para retomar os agentes estacionados"),
         );
+        let pagina = match self.cartao_travessia(cx) {
+            Some(t) => pagina.child(t),
+            None => pagina,
+        };
         match &self.retomada {
             EstadoRetomada::SemPlano => pagina
                 .child(
@@ -1063,7 +1146,7 @@ impl CaronteView {
             Tela::Planos => self.tela_planos(cx),
             Tela::Previa => self.tela_previa(cx),
             Tela::Pacotes => self.tela_pacotes(cx),
-            Tela::Retomar => self.tela_retomar(),
+            Tela::Retomar => self.tela_retomar(cx),
             Tela::Config => {
                 self.garantir_config(window, cx);
                 self.tela_config(cx).into_any_element()

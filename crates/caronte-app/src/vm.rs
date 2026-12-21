@@ -251,9 +251,13 @@ pub fn comando_park(agente: &str) -> String {
     format!("hades agent park {agente}")
 }
 
-/// O pack roda no terminal, onde a senha passa pelo tty: o app só mostra o comando.
-pub fn comando_pack(plano: &str, allow: &[String]) -> String {
+/// O pack roda no terminal, onde a senha passa pelo tty: o app só mostra o comando. `com_journal` acrescenta o
+/// `--with-journal` do CLI (CC:2), que leva também `journal/<agente>.jsonl` de cada agente.
+pub fn comando_pack(plano: &str, com_journal: bool, allow: &[String]) -> String {
     let mut comando = format!("! hades caronte pack {}", aspas(plano));
+    if com_journal {
+        comando.push_str(" --with-journal");
+    }
     for caminho in allow {
         comando.push_str(&format!(" --allow {}", aspas(caminho)));
     }
@@ -310,6 +314,147 @@ pub fn linhas_pacotes(pacotes: &[PacoteResumo], agora_ms: u64) -> Vec<[String; 4
         .collect()
 }
 
+/// Pacote do plano: `<plano>-<UTC>.caronte`, o nome do plano seguido de hífen e dígito (caronte.tsx:20, `ofPlan`).
+pub fn pacote_do_plano(pacote: &str, plano: &str) -> bool {
+    pacote
+        .strip_prefix(plano)
+        .and_then(|resto| resto.strip_prefix('-'))
+        .and_then(|resto| resto.chars().next())
+        .is_some_and(|c| c.is_ascii_digit())
+}
+
+/// Pacotes do plano atual primeiro, os outros depois, cada grupo na ordem em que veio (caronte.tsx:229-233).
+pub fn pacotes_do_plano_primeiro<'a>(
+    pacotes: &'a [PacoteResumo],
+    plano: Option<&str>,
+) -> Vec<&'a PacoteResumo> {
+    let (mut meus, outros): (Vec<_>, Vec<_>) = pacotes
+        .iter()
+        .partition(|p| plano.is_some_and(|n| pacote_do_plano(&p.nome, n)));
+    meus.extend(outros);
+    meus
+}
+
+/// Margem da travessia do plano: estacionar, empacotar e retomar (caronte.tsx:35-46, 175-182).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Margem {
+    Estacionar,
+    Empacotar,
+    Retomar,
+}
+
+impl Margem {
+    pub const TODAS: [Margem; 3] = [Margem::Estacionar, Margem::Empacotar, Margem::Retomar];
+
+    pub const fn nome(self) -> &'static str {
+        match self {
+            Margem::Estacionar => "Estacionar",
+            Margem::Empacotar => "Empacotar",
+            Margem::Retomar => "Retomar",
+        }
+    }
+
+    /// Tela que o clique na margem abre (o painel rola até a seção de mesmo nome).
+    pub const fn tela(self) -> Tela {
+        match self {
+            Margem::Estacionar => Tela::Planos,
+            Margem::Empacotar => Tela::Previa,
+            Margem::Retomar => Tela::Retomar,
+        }
+    }
+}
+
+/// Marco da margem: já atravessou, é onde o plano está (o óbolo) ou ainda falta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marco {
+    Feito,
+    Aqui,
+    Falta,
+}
+
+/// Fio entre duas margens: medido depois de uma margem feita, frouxo quando a seguinte ainda falta, parado antes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FioTravessia {
+    Parado,
+    Medido,
+    Frouxo,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EtapaTravessia {
+    pub margem: Margem,
+    pub marco: Marco,
+    pub estado: String,
+}
+
+/// As três margens do plano. `pacotes` é a lista da pasta (filtrada aqui pelo plano) e `barrados`, os achados da
+/// guarda na prévia do plano, quando ela já foi calculada.
+pub fn travessia(
+    plano: &PlanoResumo,
+    pacotes: &[PacoteResumo],
+    barrados: Option<usize>,
+    agora_ms: u64,
+) -> [EtapaTravessia; 3] {
+    let pronto = plano.pronto();
+    let ultimo = pacotes
+        .iter()
+        .filter(|p| pacote_do_plano(&p.nome, &plano.nome))
+        .max_by_key(|p| p.modificado_ms);
+    let estacionar = EtapaTravessia {
+        margem: Margem::Estacionar,
+        marco: if pronto { Marco::Feito } else { Marco::Aqui },
+        estado: if !pronto {
+            let n = plano.faltam().len();
+            format!(
+                "{n} {} a estacionar",
+                if n == 1 { "agente" } else { "agentes" }
+            )
+        } else if plano.agentes.is_empty() {
+            "sem agente no plano".to_owned()
+        } else {
+            "todos estacionados ou encerrados".to_owned()
+        },
+    };
+    let empacotar = EtapaTravessia {
+        margem: Margem::Empacotar,
+        marco: match (pronto, ultimo) {
+            (false, _) => Marco::Falta,
+            (true, Some(_)) => Marco::Feito,
+            (true, None) => Marco::Aqui,
+        },
+        estado: match (ultimo, barrados) {
+            (Some(p), _) => format!("pacote {}", idade(agora_ms, p.modificado_ms)),
+            (None, _) if !pronto => "espera o estacionamento".to_owned(),
+            (None, Some(1)) => "1 arquivo barrado".to_owned(),
+            (None, Some(n)) if n > 1 => format!("{n} arquivos barrados"),
+            (None, _) => "no terminal, com senha".to_owned(),
+        },
+    };
+    let retomar = EtapaTravessia {
+        margem: Margem::Retomar,
+        marco: if ultimo.is_some() {
+            Marco::Aqui
+        } else {
+            Marco::Falta
+        },
+        estado: if ultimo.is_some() {
+            "unpack e prompt".to_owned()
+        } else {
+            "depois do pacote".to_owned()
+        },
+    };
+    [estacionar, empacotar, retomar]
+}
+
+/// Fio que liga a margem `antes` à `depois` (caronte.tsx:38).
+pub fn fio_travessia(antes: Marco, depois: Marco) -> FioTravessia {
+    match (antes, depois) {
+        (Marco::Feito, Marco::Falta) => FioTravessia::Frouxo,
+        (Marco::Feito, _) => FioTravessia::Medido,
+        _ => FioTravessia::Parado,
+    }
+}
+
 /// Versão do formato (`v`) lida só do cabeçalho em claro: MAGIC, u32 BE do tamanho e JSON. Sem senha, sem decifrar.
 pub fn formato_do_cabecalho(inicio: &[u8]) -> Option<i64> {
     let magic = caronte_core::format::MAGIC;
@@ -348,8 +493,9 @@ pub enum EstadoRetomada {
     Falhou(String),
 }
 
-pub fn comando_dry_run(plano: &str) -> String {
-    format!("hades caronte pack {} --dry-run", aspas(plano))
+pub fn comando_dry_run(plano: &str, com_journal: bool) -> String {
+    let journal = if com_journal { " --with-journal" } else { "" };
+    format!("hades caronte pack {}{journal} --dry-run", aspas(plano))
 }
 
 /// Caminhos que o `--allow` liberaria, sem repetir (a guarda nunca devolve o valor, só caminho e regra).
@@ -505,20 +651,23 @@ impl Estacionando {
     }
 }
 
-/// Prévia em cache por plano, com validade de 30 s (PC:46, 128-129). O relógio entra por parâmetro.
+/// Prévia em cache por plano, com validade de 30 s (PC:46, 128-129). O relógio entra por parâmetro; a prévia vale
+/// só para o mesmo `--with-journal` com que foi calculada.
 #[derive(Debug, Default)]
 pub struct CachePrevia {
-    itens: HashMap<String, (u64, PackPreview)>,
+    itens: HashMap<String, (u64, bool, PackPreview)>,
 }
 
 impl CachePrevia {
-    pub fn obter(&self, plano: &str, agora_ms: u64) -> Option<&PackPreview> {
-        let (em, previa) = self.itens.get(plano)?;
-        (agora_ms.saturating_sub(*em) < VALIDADE_PREVIA_MS).then_some(previa)
+    pub fn obter(&self, plano: &str, com_journal: bool, agora_ms: u64) -> Option<&PackPreview> {
+        let (em, journal, previa) = self.itens.get(plano)?;
+        (*journal == com_journal && agora_ms.saturating_sub(*em) < VALIDADE_PREVIA_MS)
+            .then_some(previa)
     }
 
-    pub fn guardar(&mut self, plano: &str, agora_ms: u64, previa: PackPreview) {
-        self.itens.insert(plano.to_owned(), (agora_ms, previa));
+    pub fn guardar(&mut self, plano: &str, com_journal: bool, agora_ms: u64, previa: PackPreview) {
+        self.itens
+            .insert(plano.to_owned(), (agora_ms, com_journal, previa));
     }
 
     pub fn esquecer(&mut self, plano: &str) {

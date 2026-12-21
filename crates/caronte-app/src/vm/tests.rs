@@ -142,13 +142,24 @@ fn tamanhos_com_virgula_decimal() {
 fn comandos_prontos_com_aspas_so_quando_preciso() {
     assert_eq!(comando_park("moirai-port"), "hades agent park moirai-port");
     assert_eq!(
-        comando_pack("hades-rust", &[]),
+        comando_pack("hades-rust", false, &[]),
         "! hades caronte pack hades-rust"
     );
-    assert_eq!(comando_dry_run("a.b"), "hades caronte pack a.b --dry-run");
     assert_eq!(
-        comando_pack("p", &["reports/a/.env".to_owned(), "x y".to_owned()]),
+        comando_dry_run("a.b", false),
+        "hades caronte pack a.b --dry-run"
+    );
+    assert_eq!(
+        comando_dry_run("a.b", true),
+        "hades caronte pack a.b --with-journal --dry-run"
+    );
+    assert_eq!(
+        comando_pack("p", false, &["reports/a/.env".to_owned(), "x y".to_owned()]),
         "! hades caronte pack p --allow reports/a/.env --allow 'x y'"
+    );
+    assert_eq!(
+        comando_pack("p", true, &["a".to_owned()]),
+        "! hades caronte pack p --with-journal --allow a"
     );
     assert_eq!(aspas("it's"), "'it'\\''s'");
     assert_eq!(aspas(""), "''");
@@ -259,13 +270,17 @@ fn estacionar_bloqueia_o_segundo_clique_no_mesmo_agente() {
 #[test]
 fn cache_da_previa_vale_30_segundos() {
     let mut c = CachePrevia::default();
-    assert!(c.obter("p", 0).is_none());
-    c.guardar("p", 1_000, previa());
-    assert!(c.obter("p", 30_999).is_some());
-    assert!(c.obter("p", 31_000).is_none());
-    assert!(c.obter("outro", 1_000).is_none());
+    assert!(c.obter("p", false, 0).is_none());
+    c.guardar("p", false, 1_000, previa());
+    assert!(c.obter("p", false, 30_999).is_some());
+    assert!(c.obter("p", false, 31_000).is_none());
+    assert!(c.obter("outro", false, 1_000).is_none());
+    assert!(
+        c.obter("p", true, 1_000).is_none(),
+        "prévia sem journal não vale com --with-journal"
+    );
     c.esquecer("p");
-    assert!(c.obter("p", 1_000).is_none());
+    assert!(c.obter("p", false, 1_000).is_none());
 }
 
 #[test]
@@ -372,4 +387,159 @@ fn plurais_e_tela_de_configuracoes() {
     assert_eq!(Tela::de_flag("configuracoes"), Some(Tela::Config));
     assert_eq!(Tela::de_rotulo("Configurações"), Some(Tela::Config));
     assert_eq!(tela_da_tecla("5"), None);
+}
+
+fn pacote(nome: &str, ms: u64) -> PacoteResumo {
+    PacoteResumo {
+        nome: nome.to_owned(),
+        caminho: format!("/o/{nome}"),
+        tamanho: 1,
+        modificado_ms: ms,
+        formato: Some(1),
+    }
+}
+
+#[test]
+fn pacote_do_plano_pelo_nome_com_hifen_e_digito() {
+    assert!(pacote_do_plano("demo-20261221T120000Z.caronte", "demo"));
+    assert!(!pacote_do_plano("demo-x-2026.caronte", "demo"));
+    assert!(!pacote_do_plano("demo2-2026.caronte", "demo"));
+    assert!(!pacote_do_plano("demo.caronte", "demo"));
+    assert!(!pacote_do_plano("demo-", "demo"));
+    assert!(
+        pacote_do_plano("demo-x-2026.caronte", "demo-x"),
+        "plano com hífen no nome"
+    );
+}
+
+#[test]
+fn pacotes_do_plano_atual_vem_primeiro_sem_mudar_a_ordem_de_cada_grupo() {
+    let l = vec![
+        pacote("outro-3.caronte", 30),
+        pacote("demo-2.caronte", 20),
+        pacote("solto.caronte", 15),
+        pacote("demo-1.caronte", 10),
+    ];
+    let nomes = |plano| {
+        pacotes_do_plano_primeiro(&l, plano)
+            .into_iter()
+            .map(|p| p.nome.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        nomes(Some("demo")),
+        [
+            "demo-2.caronte",
+            "demo-1.caronte",
+            "outro-3.caronte",
+            "solto.caronte"
+        ]
+    );
+    assert_eq!(
+        nomes(None),
+        [
+            "outro-3.caronte",
+            "demo-2.caronte",
+            "solto.caronte",
+            "demo-1.caronte"
+        ]
+    );
+    assert_eq!(nomes(Some("nada")), nomes(None));
+}
+
+fn marcos(etapas: &[EtapaTravessia; 3]) -> [Marco; 3] {
+    [etapas[0].marco, etapas[1].marco, etapas[2].marco]
+}
+
+#[test]
+fn travessia_com_agente_rodando_para_no_estacionar() {
+    let p = plano(
+        "demo",
+        0,
+        vec![
+            agente("a", "working", Readiness::Working),
+            agente("b", "working", Readiness::Working),
+            agente("c", "parked", Readiness::Parked),
+        ],
+    );
+    let t = travessia(&p, &[pacote("demo-1.caronte", 0)], None, 0);
+    assert_eq!(marcos(&t), [Marco::Aqui, Marco::Falta, Marco::Aqui]);
+    assert_eq!(t[0].estado, "2 agentes a estacionar");
+    assert_eq!(t[1].estado, "pacote agora");
+    let t = travessia(&p, &[], None, 0);
+    assert_eq!(marcos(&t), [Marco::Aqui, Marco::Falta, Marco::Falta]);
+    assert_eq!(t[1].estado, "espera o estacionamento");
+    assert_eq!(t[2].estado, "depois do pacote");
+    let um = plano("demo", 0, vec![agente("a", "working", Readiness::Working)]);
+    assert_eq!(
+        travessia(&um, &[], None, 0)[0].estado,
+        "1 agente a estacionar"
+    );
+}
+
+#[test]
+fn travessia_pronta_sem_pacote_esta_no_empacotar() {
+    let p = plano("demo", 0, vec![agente("a", "parked", Readiness::Parked)]);
+    let t = travessia(&p, &[pacote("outro-1.caronte", 0)], None, 0);
+    assert_eq!(marcos(&t), [Marco::Feito, Marco::Aqui, Marco::Falta]);
+    assert_eq!(t[0].estado, "todos estacionados ou encerrados");
+    assert_eq!(t[1].estado, "no terminal, com senha");
+    assert_eq!(
+        travessia(&p, &[], Some(0), 0)[1].estado,
+        "no terminal, com senha"
+    );
+    assert_eq!(
+        travessia(&p, &[], Some(1), 0)[1].estado,
+        "1 arquivo barrado"
+    );
+    assert_eq!(
+        travessia(&p, &[], Some(3), 0)[1].estado,
+        "3 arquivos barrados"
+    );
+    let vazio = plano("demo", 0, Vec::new());
+    assert_eq!(
+        travessia(&vazio, &[], None, 0)[0].estado,
+        "sem agente no plano"
+    );
+}
+
+#[test]
+fn travessia_com_pacote_esta_no_retomar_pelo_mais_novo() {
+    let p = plano("demo", 0, vec![agente("a", "done", Readiness::Ended)]);
+    let l = [
+        pacote("demo-1.caronte", 60_000),
+        pacote("demo-2.caronte", 3_600_000),
+    ];
+    let t = travessia(&p, &l, Some(2), 3_660_000);
+    assert_eq!(marcos(&t), [Marco::Feito, Marco::Feito, Marco::Aqui]);
+    assert_eq!(t[1].estado, "pacote há 1 min");
+    assert_eq!(t[2].estado, "unpack e prompt");
+    assert_eq!(
+        t.iter().map(|e| e.margem.tela()).collect::<Vec<_>>(),
+        [Tela::Planos, Tela::Previa, Tela::Retomar]
+    );
+}
+
+#[test]
+fn fio_da_travessia_segue_as_margens() {
+    assert_eq!(
+        fio_travessia(Marco::Feito, Marco::Feito),
+        FioTravessia::Medido
+    );
+    assert_eq!(
+        fio_travessia(Marco::Feito, Marco::Aqui),
+        FioTravessia::Medido
+    );
+    assert_eq!(
+        fio_travessia(Marco::Feito, Marco::Falta),
+        FioTravessia::Frouxo
+    );
+    assert_eq!(
+        fio_travessia(Marco::Aqui, Marco::Falta),
+        FioTravessia::Parado
+    );
+    assert_eq!(
+        fio_travessia(Marco::Falta, Marco::Falta),
+        FioTravessia::Parado
+    );
 }
