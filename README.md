@@ -1,28 +1,31 @@
 # Caronte
 
-Caronte: ferramenta do Hades, reescrita em Rust.
+**English** · [Português (Brasil)](README.pt-BR.md)
+
+Caronte: a Hades tool, rewritten in Rust.
 
 ## Crates
 
-- `crates/caronte-core`: regra de negócio, sem interface.
-- `crates/caronte-cli`: binário `caronte` (clap).
-- `crates/caronte-app`: view gpui exportada e binário `caronte-app`.
+- `crates/caronte-core`: business rules, no interface.
+- `crates/caronte-cli`: the `caronte` binary (clap).
+- `crates/caronte-app`: exported gpui view and the `caronte-app` binary.
 
-## Estado
+## Status
 
-- **CLI:** `pack`, `unpack` e `brief`, com as mesmas flags do `hades caronte` em TypeScript (`--out`,
+- **CLI:** `pack`, `unpack` and `brief`, with the same flags as the TypeScript `hades caronte` (`--out`,
   `--with-journal`, `--allow`, `--dry-run`).
-- **App:** o `caronte-app` tem as telas Planos, Prévia do pack, Pacotes, Retomar e Configurações, com a travessia do
-  plano (estacionar → empacotar → retomar), os pacotes do plano aberto primeiro e o `--with-journal` no comando do
-  pack; a view também roda embutida no painel do Hades (`FerramentaEmbutida`, Hades-UI v0.3.1, hades-core v0.2.7).
-- **Ligar no Hades:** com `HADES_CARONTE_IMPL=rust` (Configurações, grupo Orquestração), o `hades caronte …` passa a
-  chamar o binário `caronte` do `HADES_CARONTE_BIN` ou do PATH; sem o binário o comando falha com código 69, sem voltar
-  ao TypeScript. O padrão `ts` segue usando a versão em TypeScript.
+- **App:** `caronte-app` has the screens Planos (plans), Prévia do pack (pack preview), Pacotes (packages), Retomar
+  (resume) and Configurações (settings), with the plan's crossing (park → pack → resume), the open plan's packages
+  first and `--with-journal` in the pack command. The view also runs embedded in the Hades panel
+  (`FerramentaEmbutida`, Hades-UI v0.3.1, hades-core v0.2.7).
+- **Enable it in Hades:** with `HADES_CARONTE_IMPL=rust` (Configurações, Orquestração group), `hades caronte …` calls
+  the `caronte` binary from `HADES_CARONTE_BIN` or from PATH. Without the binary the command fails with code 69 and
+  does not fall back to TypeScript. The default `ts` keeps using the TypeScript version.
 
-## Relação com o Hades-Skill
+## Relationship with Hades-Skill
 
-Faz parte da reescrita em Rust das ferramentas do [Hades-Skill](https://github.com/The-Hades-Organization/Hades-Skill). O Hades-Skill continua sendo a fonte até o corte, quando passa a chamar o binário.
+This is part of the Rust rewrite of the [Hades-Skill](https://github.com/The-Hades-Organization/Hades-Skill) tools. Hades-Skill remains the source until the cutover, when it starts calling the binary.
 
-## Licença
+## License
 
-MIT. Veja `LICENSE`.
+MIT. See `LICENSE`.
